@@ -184,6 +184,8 @@ class RPAController:
             if requires_verification:
                 verifier = SendVerifier(self.db)
                 verifier.prepare(action)
+                if action.action_type == RPAActionType.SEND_VOICE:
+                    action.target_username = verifier.username
                 action.execution_result["send_attempted"] = True
             success = handler.execute(action)
             if success and verifier is not None:

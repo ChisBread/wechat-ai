@@ -194,6 +194,35 @@ class LayoutReadinessTest(WindowManagerFixture):
         self.assertEqual(self.manager.image_processor.take_screenshot.call_count, 2)
 
 
+class ChatTitleTest(WindowManagerFixture):
+    def setUp(self):
+        super().setUp()
+        self.mock_window()
+        self.manager.MSG_TOP_X, self.manager.MSG_TOP_Y = 301, 68
+        self.manager.MSG_WIDTH, self.manager.MSG_HEIGHT = 707, 1611
+        self.manager._set_current_layout(1008, 1820)
+        self.manager._active_window = Mock(return_value=types.SimpleNamespace(id="123"))
+        self.manager.current_session_name = "cached title"
+
+    def test_reads_only_the_chat_header_and_rejects_ambiguous_text(self):
+        self.manager._window_geometry.return_value.update(x=4, y=6)
+        shot = self.manager.image_processor.take_screenshot.return_value
+        self.manager.ocr_processor.process_image.side_effect = [
+            [{"label": "文件传输助手"}],
+            [{"label": "Search"}, {"label": "文件传输助手"}],
+        ]
+        self.assertEqual(self.manager.read_chat_title(), "文件传输助手")
+        self.manager.image_processor.take_screenshot.assert_called_once_with(region=[305, 36, 587, 38])
+        self.manager.ocr_processor.process_image.assert_called_once_with(image=shot)
+        self.assertIsNone(self.manager.read_chat_title())
+
+    def test_does_not_read_title_from_a_background_window(self):
+        self.manager._active_window.return_value.id = "browser"
+        with self.assertRaisesRegex(RuntimeError, "not in the foreground"):
+            self.manager.read_chat_title()
+        self.manager.image_processor.take_screenshot.assert_not_called()
+
+
 class StartupSessionTest(WindowManagerFixture):
     def setUp(self):
         super().setUp()

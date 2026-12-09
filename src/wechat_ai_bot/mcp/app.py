@@ -36,6 +36,7 @@ from wechat_ai_bot.mcp.message_visibility import get_display_messages
 from wechat_ai_bot.mcp.protocols import CommandDispatcher
 from wechat_ai_bot.models import UserInfo
 from wechat_ai_bot.rpa.rpa_action import RPAActionType
+from wechat_ai_bot.rpa.send_verifier import exact_contact_usernames, filehelper_username_for_title
 from wechat_ai_bot.rpa.voice_audio import prepare_voice
 from wechat_ai_bot.weixin.message_content import chat_message_text, contact_in_chat, message_content_text
 from wechat_ai_bot.weixin.parser.audio_parser import audio_transcript
@@ -328,9 +329,9 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
             }
         )
 
-    def _resolve_rpa_target(name: str) -> dict[str, Any]:
+    def _resolve_rpa_target(name: str, *, exact: bool = False) -> dict[str, Any]:
         raw_name = str(name or "").strip()
-        contact = _resolve_contact_name(raw_name)
+        contact = _resolve_contact_name(raw_name, exact=exact)
         if contact:
             username = str(getattr(contact, "username", "") or "")
             display_name = str(getattr(contact, "display_name", "") or username)
@@ -346,7 +347,10 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
         return {
             "error": "contact_not_found",
             "input": raw_name,
-            "message": "Contact or group not found after refreshing contact metadata",
+            "message": (
+                "No unique exact match for the contact or group; use its exact username"
+                if exact else "Contact or group not found after refreshing contact metadata"
+            ),
         }
 
     def _rpa_target_not_found(resolved: dict[str, Any]) -> str:
@@ -424,14 +428,18 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
             number = default
         return max(minimum, min(number, maximum))
 
-    def _resolve_contact_name(name: str) -> Any:
+    def _resolve_contact_name(name: str, *, exact: bool = False) -> Any:
         db = _database_service()
         if not db or not getattr(db, "is_available", False):
             return None
-        contact = db.ensure_contact(name)
-        if contact:
-            return contact
+        if not (exact and filehelper_username_for_title(name)):
+            contact = db.ensure_contact(name)
+            if contact:
+                return contact
         db.refresh_contact_metadata()
+        if exact:
+            usernames = exact_contact_usernames(db, name, reserve_filehelper=True)
+            return db.get_contact_by_username(next(iter(usernames))) if len(usernames) == 1 else None
         matches = db.get_contact_by_display_name(name)
         return matches[0] if matches else None
 
@@ -1441,6 +1449,7 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
     ) -> str:
         """Send a native voice bubble using WeChat's microphone recording UI.
 
+        recipient_name must be an exact username or a unique exact contact/group name.
         Supply exactly one local file_path or audio_base64 (audio data URI also
         accepted). FFmpeg decodes WAV/MP3/M4A/OGG/FLAC etc.; max 10 MiB, 1–55 s.
         Requires Linux WeChat 4.1.13 light theme, 100% DPI, PulseAudio and the
@@ -1454,7 +1463,7 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
             return _json({"status": "invalid_request", "message": "recipient_name is required"})
         if not dry_run and not _mcp_write_enabled():
             return _mcp_write_blocked("send_voice_msg")
-        resolved = _resolve_rpa_target(recipient_name)
+        resolved = _resolve_rpa_target(recipient_name, exact=True)
         if "error" in resolved:
             return _rpa_target_not_found(resolved)
         directory = None
