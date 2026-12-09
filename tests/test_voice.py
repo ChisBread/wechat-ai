@@ -5,14 +5,14 @@ import logging
 from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call
 import wave
 
 import pytest
 from PIL import Image
 
 from tests.test_debug_routes import DummyConfig, DummyMcpBot
-from tests.test_send_verification import db, prepared, row
+from tests.test_send_verification import controller_for, db, prepared, row
 from wechat_ai_bot.mcp.app import AppContext, create_app
 from wechat_ai_bot.mcp.dispatchers import QueueCommandDispatcher
 from wechat_ai_bot.models import UserInfo
@@ -105,6 +105,55 @@ def test_mcp_invalid_audio_and_missing_target(voice_tool):
     assert voice_tool.bot.rpa_task_queue.empty()
 
 
+@pytest.mark.parametrize(("name", "ambiguous", "accepted"), [
+    ("Ali", False, False),
+    ("Alice", True, False),
+    ("alice", True, True),
+    ("Alice", False, True),
+])
+def test_mcp_voice_only_queues_an_exact_username_or_unique_name(voice_tool, name, ambiguous, accepted):
+    db = voice_tool.bot.database_service
+    contacts = [SimpleNamespace(username="coworker", display_name="Alice coworker"), db.contact]
+    if ambiguous:
+        contacts.append(SimpleNamespace(username="other", display_name="Alice"))
+    db.get_contact_by_display_name = Mock(return_value=contacts)
+
+    result = voice_tool.call(recipient_name=name, wait_seconds=0)
+    if not accepted:
+        assert result["status"] == "not_found"
+        assert voice_tool.bot.rpa_task_queue.empty()
+        assert not list(voice_tool.path.iterdir())
+        return
+    assert result["status"] == "queued"
+    action = voice_tool.bot.rpa_task_queue.get_nowait()
+    assert action.target_username == "alice"
+    action.on_complete()
+
+
+@pytest.mark.parametrize("collision", [True, False])
+def test_mcp_voice_reserves_english_filehelper_title_even_with_a_chinese_contact_row(voice_tool, collision):
+    db = voice_tool.bot.database_service
+    title = "File Transfer Assistant"
+    db._contact_by_username["filehelper"] = SimpleNamespace(username="filehelper", display_name="文件传输助手")
+    matches = []
+    if collision:
+        lookalike = SimpleNamespace(username="xiaowang", nick_name=title, remark="小王", display_name="小王")
+        db._contact_by_username[lookalike.username] = lookalike
+        matches.append(lookalike)
+    db.get_contact_by_display_name = Mock(return_value=matches)
+
+    result = voice_tool.call(recipient_name=title, wait_seconds=0)
+    if collision:
+        assert result["status"] == "not_found"
+        assert voice_tool.bot.rpa_task_queue.empty()
+        assert not list(voice_tool.path.iterdir())
+    else:
+        assert result["status"] == "queued"
+        action = voice_tool.bot.rpa_task_queue.get_nowait()
+        assert action.target_username == "filehelper"
+        action.on_complete()
+
+
 @pytest.mark.parametrize("wait", [0, 0.001])
 def test_mcp_pending_preserves_audio_until_worker_cleanup(voice_tool, wait):
     result = voice_tool.call(wait_seconds=wait)
@@ -170,6 +219,23 @@ def test_voice_verification_reports_metadata_limit_and_ambiguity(db):
         verifier.verify(action)
 
 
+def test_voice_handler_uses_the_same_username_as_database_verification(db, monkeypatch):
+    def record(action):
+        assert action.target_username == "alice"
+        action.recording_seconds = 3
+        db.get_messages_by_username.return_value = [
+            row(kind=MessageType.Audio, text='<msg><voicemsg voicelength="3000"/></msg>'),
+        ]
+        return True
+
+    handler = SimpleNamespace(execute=record)
+    controller = controller_for(db, handler, monkeypatch)
+    action = SendVoiceAction(target="Alice")
+    controller.action_handlers[action.action_type] = handler
+    assert controller.execute_action(action)
+    assert action.execution_result["recipient_username"] == "alice"
+
+
 def test_template_matching_rejects_unknown_ui_and_tracks_window_offset():
     assets = Path(__file__).parents[1] / "src/wechat_ai_bot/rpa/assets"
     screenshot = Image.new("RGB", (320, 70), "white")
@@ -183,7 +249,7 @@ def test_template_matching_rejects_unknown_ui_and_tracks_window_offset():
 
 
 @pytest.mark.parametrize("failure", [None, "bind", "play", "controls", "deadline"])
-def test_recording_failure_cancels_and_never_sends(tmp_path, monkeypatch, failure):
+def test_recording_failure_cancels_and_never_sends(tmp_path, monkeypatch, db, failure):
     module = "wechat_ai_bot.rpa.action_handlers.send_voice_handler"
     wav = tmp_path / "voice.wav"
     wav.write_bytes(wav_bytes())
@@ -210,9 +276,11 @@ def test_recording_failure_cancels_and_never_sends(tmp_path, monkeypatch, failur
         return [{"start": (1, 1), "cancel": (2, 2), "send": (3, 3)}[name] for name in names]
     controls.locate.side_effect = locate
     monkeypatch.setattr(module + ".VoiceControls", lambda *args: controls)
-    controller = SimpleNamespace(logger=logging.getLogger("voice-test"), window_manager=Mock(),
+    db.refresh_contact_metadata = Mock()
+    controller = SimpleNamespace(logger=logging.getLogger("voice-test"), window_manager=Mock(), db=db,
                                  image_processor=Mock(), ocr_processor=Mock(), input_handler=Mock(), ui_helper=Mock())
-    action = SendVoiceAction(file_path=str(wav), target="Alice")
+    controller.window_manager.read_chat_title.return_value = "Alice"
+    action = SendVoiceAction(file_path=str(wav), target="Alice", target_username="alice")
     handler = SendVoiceHandler(controller)
     if failure:
         with pytest.raises(RuntimeError):
@@ -281,23 +349,165 @@ def test_pulse_route_change_prevents_submission(monkeypatch):
         audio.check_recording()
 
 
-def test_filehelper_chooses_function_instead_of_web_result(monkeypatch):
+@pytest.fixture
+def voice_ui(monkeypatch, db):
     module = "wechat_ai_bot.rpa.action_handlers.send_voice_handler"
-    controller = SimpleNamespace(logger=logging.getLogger("voice-test"), window_manager=Mock(),
+    window = Mock()
+    window.get_current_session_name.return_value = "文件传输助手"
+    events = Mock()
+    events.switch.return_value = True
+    window.read_chat_title = events.title
+    window.switch_session = events.switch
+    contacts = [SimpleNamespace(username="filehelper", display_name="文件传输助手")]
+    db.get_contact_by_username.side_effect = lambda username: next(
+        (contact for contact in contacts if contact.username == username), None,
+    )
+    db.get_contact_by_display_name.return_value = contacts
+    db.refresh_contact_metadata = Mock()
+    controller = SimpleNamespace(logger=logging.getLogger("voice-test"), window_manager=window, db=db,
                                  image_processor=Mock(), ocr_processor=Mock(), input_handler=Mock(), ui_helper=Mock())
-    controller.window_manager.refresh_window_geometry.return_value = {"x": 0, "y": 0, "width": 1008, "height": 900}
-    controller.ocr_processor.process_image.return_value = [
-        {"label": "文件传输助手", "pixel_bbox": [80, 20, 180, 40]},
-        {"label": "功能", "pixel_bbox": [80, 150, 110, 170]},
-        {"label": "文件传输助手", "pixel_bbox": [80, 180, 180, 200]},
-    ]
-    click = Mock()
-    monkeypatch.setattr(module + ".mouse.click", click)
-    hotkey = Mock()
-    monkeypatch.setattr(module + ".mouse.hotkey", hotkey)
-    monkeypatch.setattr(module + ".set_clipboard_text", lambda text: True)
+    monkeypatch.setattr(module + ".mouse.click", events.click)
+    monkeypatch.setattr(module + ".mouse.press", events.press)
+    monkeypatch.setattr(module + ".voice_duration", lambda _: 2)
     monkeypatch.setattr(module + ".time.sleep", lambda _: None)
-    assert SendVoiceHandler(controller)._switch_session(SendVoiceAction(target="文件传输助手", target_username="filehelper"))
-    click.assert_called_once_with(130, 270)
-    assert all("enter" not in c.args for c in hotkey.call_args_list)
-    controller.window_manager.switch_session.assert_not_called()
+    timer = Mock()
+    monkeypatch.setattr(module + ".Timer", timer)
+    audio = MagicMock()
+    monkeypatch.setattr(module + ".PulseVoiceSource", audio)
+    controls = Mock()
+    controls.locate.side_effect = [[(1, 1)], [(2, 2), (3, 3)], [(2, 2), (3, 3)]]
+    monkeypatch.setattr(module + ".VoiceControls", lambda *args: controls)
+    return SimpleNamespace(
+        handler=SendVoiceHandler(controller), window=window, events=events, contacts=contacts,
+        audio=audio, controls=controls, timer=timer,
+        action=SendVoiceAction(target="文件传输助手", target_username="filehelper"),
+    )
+
+
+@pytest.mark.parametrize(("title", "initially_selected", "can_record"), [
+    ("文件传输助手", True, True),
+    ("File Transfer Assistant", True, True),
+    ("文件传输助手", False, True),
+    ("Alice", False, False),
+    ("文件传输助手 - 网页搜索", False, False),
+    (None, False, False),
+])
+def test_filehelper_requires_live_title_before_recording(voice_ui, title, initially_selected, can_record):
+    ui = voice_ui
+    ui.events.title.side_effect = ([title] if initially_selected else ["Alice", title]) + [title, title]
+    expected = [call.title()]
+    if not initially_selected:
+        expected += [call.switch(ui.action.target), call.title()]
+    if can_record:
+        assert ui.handler.execute(ui.action)
+        expected += [call.title(), call.click(1, 1), call.title(), call.click(3, 3)]
+    else:
+        with pytest.raises(RuntimeError, match="Cannot verify the selected WeChat conversation"):
+            ui.handler.execute(ui.action)
+        ui.audio.assert_not_called()
+        ui.controls.locate.assert_not_called()
+    assert ui.events.mock_calls == expected
+
+
+@pytest.mark.parametrize("title", ["文件传输助手", "File Transfer Assistant"])
+def test_filehelper_same_title_remark_is_ambiguous(voice_ui, title):
+    ui = voice_ui
+    ui.contacts.append(SimpleNamespace(username="not-filehelper", display_name="Alice", remark=title))
+    ui.events.title.return_value = title
+    with pytest.raises(RuntimeError, match="does not uniquely identify"):
+        ui.handler.execute(ui.action)
+    ui.events.switch.assert_not_called()
+    ui.audio.assert_not_called()
+    ui.events.click.assert_not_called()
+
+
+@pytest.mark.parametrize("title", ["文件传输助手", "File Transfer Assistant"])
+def test_normal_contact_cannot_use_a_reserved_filehelper_title(voice_ui, title):
+    ui = voice_ui
+    ui.contacts[0].display_name = "filehelper"
+    ui.contacts.append(SimpleNamespace(username="alice", display_name=title, remark=title))
+    ui.events.title.return_value = title
+    with pytest.raises(RuntimeError, match="does not uniquely identify"):
+        ui.handler.execute(SendVoiceAction(target=title, target_username="alice"))
+    ui.audio.assert_not_called()
+    ui.events.click.assert_not_called()
+
+
+@pytest.mark.parametrize("cleanup", ["finally", "watchdog", "missing_cancel_control"])
+def test_voice_cancellation_does_not_input_to_a_background_window(voice_ui, caplog, cleanup):
+    ui = voice_ui
+    ui.events.title.return_value = ui.action.target
+
+    def lose_focus():
+        ui.window.require_chat_foreground.side_effect = RuntimeError("WeChat main window is not in the foreground")
+
+    if cleanup == "missing_cancel_control":
+        def locate(*names):
+            if names == ("start",):
+                return [(1, 1)]
+            lose_focus()
+            raise RuntimeError("recording controls not recognized")
+        ui.controls.locate.side_effect = locate
+    else:
+        def play(*args):
+            lose_focus()
+            if cleanup == "watchdog":
+                ui.timer.call_args.args[1]()
+            raise RuntimeError("playback interrupted")
+        ui.audio.return_value.__enter__.return_value.play.side_effect = play
+
+    with pytest.raises(RuntimeError, match="recording controls not recognized|playback interrupted"):
+        ui.handler.execute(ui.action)
+    assert ui.events.click.call_args_list == [call(1, 1)]
+    ui.events.press.assert_not_called()
+    assert "Voice recording cancellation unconfirmed; no input sent" in caplog.text
+
+
+@pytest.mark.parametrize("drift", ["before_title_read", "before_switch", "after_pulse_setup", "before_send"])
+def test_focus_or_title_drift_never_sends_voice(voice_ui, drift):
+    ui = voice_ui
+    title = ui.action.target
+    error = RuntimeError("WeChat main window is not in the foreground")
+    if drift == "before_title_read":
+        ui.events.title.side_effect = error
+    elif drift == "before_switch":
+        ui.events.title.return_value = None
+        ui.window.require_chat_foreground.side_effect = error
+    elif drift == "after_pulse_setup":
+        ui.events.title.side_effect = [title, error]
+    else:
+        ui.events.title.side_effect = [title, title, "Alice"]
+
+    with pytest.raises(RuntimeError, match="not in the foreground|Cannot verify the selected"):
+        ui.handler.execute(ui.action)
+    ui.events.switch.assert_not_called()
+    if drift in {"before_title_read", "before_switch"}:
+        ui.audio.assert_not_called()
+    else:
+        ui.audio.return_value.__exit__.assert_called_once()
+    if drift == "before_send":
+        assert ui.events.click.call_args_list == [call(1, 1), call(2, 2)]
+    else:
+        ui.events.click.assert_not_called()
+
+
+@pytest.mark.parametrize(("title", "conflicting_title", "error"), [
+    ("Review (3)", False, None),
+    ("Review（3）", False, None),
+    ("Review extra (3)", False, "Cannot verify the selected"),
+    ("Review (3)", True, "does not uniquely identify"),
+])
+def test_group_member_count_requires_an_exact_unambiguous_base_title(voice_ui, title, conflicting_title, error):
+    ui = voice_ui
+    action = SendVoiceAction(target="Review", target_username="review@chatroom", is_chatroom=True)
+    ui.contacts.append(SimpleNamespace(username=action.target_username, display_name=action.target))
+    if conflicting_title:
+        ui.contacts.append(SimpleNamespace(username="lookalike", display_name=title))
+    ui.events.title.return_value = title
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            ui.handler.execute(action)
+        ui.events.click.assert_not_called()
+    else:
+        assert ui.handler.execute(action)
+        assert ui.events.click.call_args_list == [call(1, 1), call(3, 3)]

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 from threading import Lock, Timer
 import time
 
@@ -9,8 +10,8 @@ import cv2
 import numpy as np
 
 from wechat_ai_bot.rpa.action_handlers.base_handler import BaseActionHandler, RPAAction, RPAActionType
+from wechat_ai_bot.rpa.send_verifier import exact_contact_usernames, filehelper_username_for_title
 from wechat_ai_bot.rpa.voice_audio import PulseVoiceSource, voice_duration
-from wechat_ai_bot.utils.helpers import set_clipboard_text, get_center_point
 import wechat_ai_bot.utils.mouse as mouse
 
 
@@ -62,64 +63,86 @@ class VoiceControls:
 
 
 class SendVoiceHandler(BaseActionHandler):
-    def _switch_session(self, action):
-        if action.target_username != "filehelper" and action.target != "文件传输助手":
-            return self.window_manager.switch_session(action.target)
-        # In 4.1.13 File Transfer Assistant appears under "Functions", below
-        # web suggestions. Pressing Enter opens web search, not this chat.
-        mouse.hotkey("ctrl", "f")
-        time.sleep(0.2)
-        mouse.hotkey("ctrl", "a")
-        if not set_clipboard_text("文件传输助手"):
-            return False
-        mouse.hotkey("ctrl", "v")
-        geometry = self.window_manager.refresh_window_geometry()
-        if not geometry:
-            return False
-        x, y = geometry["x"], geometry["y"] + 80
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            time.sleep(0.3)
-            shot = self.image_processor.take_screenshot(region=[x, y, 440, min(800, geometry["height"] - 80)])
-            results = self.ocr_processor.process_image(image=shot) if shot is not None else []
-            sections = [r for r in results if str(r.get("label", "")).strip() == "功能"]
-            if not sections:
-                continue
-            top = max(r["pixel_bbox"][3] for r in sections)
-            matches = [r for r in results if "".join(str(r.get("label", "")).split()) == "文件传输助手"
-                       and r["pixel_bbox"][1] > top]
-            if len(matches) == 1:
-                cx, cy = get_center_point(matches[0]["pixel_bbox"])
-                mouse.click(x + cx, y + cy)
-                time.sleep(0.3)
-                return True
-        raise RuntimeError("Could not locate File Transfer Assistant in WeChat's Functions search results")
+    def _verify_ready_target(self, target: str, username: str, *, allow_switch: bool = False) -> bool:
+        title = self.window_manager.read_chat_title()
+        count_suffix = re.fullmatch(r"(.+?) *(?:\([0-9]+\)|（[0-9]+）)", title or "")
+        room_title = count_suffix[1] if count_suffix else None
+        if not title or not (
+            title == target or filehelper_username_for_title(title) == username
+            or (username.endswith("@chatroom") and room_title == target)
+        ):
+            if allow_switch:
+                return False
+            raise RuntimeError("Cannot verify the selected WeChat conversation")
+
+        db = self.controller.db
+        if not db.is_available:
+            raise RuntimeError("Database unavailable for voice recipient verification")
+        candidates = exact_contact_usernames(db, title, reserve_filehelper=True)
+        if room_title is not None:
+            candidates.update(name for name in exact_contact_usernames(db, room_title) if name.endswith("@chatroom"))
+        if candidates != {username}:
+            raise RuntimeError("WeChat chat title does not uniquely identify the voice recipient")
+        self.window_manager.require_chat_foreground()
+        return True
 
     def execute(self, action):
         duration = voice_duration(action.file_path)
         if not action.target:
             raise ValueError("Voice recipient is required")
         controls = VoiceControls(self.window_manager, self.image_processor)
-        if not self._switch_session(action):
-            return False
         lock = Lock()
         recording = False
         expired = False
         cancel = None
         timer = None
 
+        def cancel_recording():
+            nonlocal recording
+            if not recording:
+                return
+            point = cancel
+            try:
+                self.window_manager.require_chat_foreground()
+                if point is None:
+                    try:
+                        point, = controls.locate("cancel")
+                    except RuntimeError:
+                        # A missing recording toolbar is not permission to click Send.
+                        pass
+                    self.window_manager.require_chat_foreground()
+            except RuntimeError as exc:
+                self.logger.warning("Voice recording cancellation unconfirmed; no input sent: %s", exc)
+                return
+            if point is None:
+                mouse.press("esc")
+            else:
+                mouse.click(*point)
+            recording = False
+
         def abort():
-            nonlocal recording, expired
+            nonlocal expired
             with lock:
                 expired = True
-                if recording and cancel is not None:
-                    mouse.click(*cancel)
-                    recording = False
+                cancel_recording()
 
         try:
+            db = self.controller.db
+            if db is None or not db.is_available:
+                raise RuntimeError("Database unavailable for voice recipient verification")
+            db.refresh_contact_metadata()
+            username = action.target_username
+            if not username or not db.get_contact_by_username(username):
+                raise RuntimeError("Voice recipient username is unavailable")
+            if not self._verify_ready_target(action.target, username, allow_switch=True):
+                self.window_manager.require_chat_foreground()
+                if not self.window_manager.switch_session(action.target):
+                    raise RuntimeError("Could not switch to the requested WeChat conversation")
+                self._verify_ready_target(action.target, username)
             with PulseVoiceSource() as audio:
                 try:
                     start, = controls.locate("start")
+                    self._verify_ready_target(action.target, username)
                     mouse.click(*start)
                     recording = True
                     started = time.monotonic()
@@ -136,9 +159,10 @@ class SendVoiceHandler(BaseActionHandler):
                     audio.play(action.file_path, duration)
                     time.sleep(0.15)
                     cancel, send = controls.locate("cancel", "send")
+                    self._verify_ready_target(action.target, username)
                     with lock:
                         if expired:
-                            raise RuntimeError("Voice recording exceeded its deadline and was cancelled")
+                            raise RuntimeError("Voice recording exceeded its deadline")
                         action.recording_seconds = time.monotonic() - started
                         if action.recording_seconds >= 58:
                             raise RuntimeError("Voice recording deadline exceeded")
@@ -149,16 +173,6 @@ class SendVoiceHandler(BaseActionHandler):
                     if timer:
                         timer.cancel()
                     with lock:
-                        if recording:
-                            if cancel is None:
-                                # A missing recording toolbar is not permission
-                                # to click the normal text Send button.
-                                try:
-                                    cancel, = controls.locate("cancel")
-                                except RuntimeError:
-                                    mouse.press("esc")
-                            if cancel is not None:
-                                mouse.click(*cancel)
-                            recording = False
+                        cancel_recording()
         finally:
             self._cleanup()
