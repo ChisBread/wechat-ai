@@ -21,11 +21,42 @@ QUOTE_MENU_TOP_ANCHORS = ("收藏", "多选", "提醒")
 QUOTE_MENU_BOTTOM_ANCHOR = "删除"
 QUOTE_MENU_ANY_ANCHOR = ("收藏", "多选", "删除", "转发", "复制")
 QUOTE_TARGET_MAX_CHARS = 40
+# WeChat renders an @ as a chip, and its OCR can drop it; keep the reply text
+# after it as an alternative quote probe.
+_MENTION_PREFIX = re.compile(r"@[^\u2005\u00a0\u200b\u200c\u200d\n\r]{1,64}[\u2005\u00a0\u200b\u200c\u200d]")
 
 
 def _comparable(text: str) -> str:
     """Text used for OCR matching: ignore whitespace, @ chips and separators."""
     return re.sub(r"[\s@\u2005\u00a0\u200b\u200c\u200d]+", "", str(text or ""))
+
+
+def _quote_probes(text: str) -> list[str]:
+    """Comparable quote targets, with and without a leading @ chip."""
+    raw = str(text or "")
+    probes = [_comparable(raw)[:QUOTE_TARGET_MAX_CHARS]]
+    match = _MENTION_PREFIX.search(raw)
+    if match:
+        without_mention = _comparable(raw[match.end():])[:QUOTE_TARGET_MAX_CHARS]
+        if len(without_mention) >= 4:
+            probes.append(without_mention)
+    return list(dict.fromkeys(probe for probe in probes if probe))
+
+
+def _target_matches(probe: str, candidate: str) -> bool:
+    """Whether one OCR box plausibly shows the quote target.
+
+    YOLO can split one wide bubble into overlapping boxes, so a box holding a
+    substantial prefix of the target still identifies that bubble.
+    """
+    if not probe or not candidate:
+        return False
+    if len(probe) >= 4 and probe in candidate:
+        return True
+    if len(candidate) >= 10 and candidate in probe:
+        return True
+    limit = max(len(probe), len(candidate))
+    return ratio(probe, candidate[:limit]) >= 0.85
 
 
 @dataclass
@@ -107,8 +138,8 @@ class SendTextMessageHandler(BaseActionHandler):
 
     def _find_quote_bubble(self, region, text):
         """Newest visible incoming bubble whose text matches the quote target."""
-        target = _comparable(text)[:QUOTE_TARGET_MAX_CHARS]
-        if not target:
+        probes = _quote_probes(text)
+        if not probes:
             return None
         shot = self.image_processor.take_screenshot(region=region)
         if shot is None:
@@ -123,18 +154,20 @@ class SendTextMessageHandler(BaseActionHandler):
             return None
         boxes.sort(key=lambda item: item["pixel_bbox"][1], reverse=True)
         matches = []
+        candidates = []
         for item in boxes[:12]:
             box = item["pixel_bbox"]
             candidate = _comparable(self._bubble_text(shot, box))
             if not candidate:
                 continue
-            if len(target) >= 4:
-                hit = target in candidate
-            else:
-                hit = ratio(target, candidate[: max(len(target) + 8, 12)]) >= 0.9
-            if hit:
+            candidates.append(candidate)
+            if any(_target_matches(probe, candidate) for probe in probes):
                 matches.append(box)
         if not matches:
+            self.logger.info(
+                "Quote target %r did not match visible bubbles: %r",
+                probes[0], [candidate[:40] for candidate in candidates[:6]],
+            )
             return None
         # Incoming messages sit left of the middle; the trigger is their newest line.
         incoming = [box for box in matches if box[0] < shot.width * 0.6]
