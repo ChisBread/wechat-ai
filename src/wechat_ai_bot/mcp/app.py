@@ -11,7 +11,9 @@ import hmac
 import json
 import logging
 import os
+import re
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -46,6 +48,84 @@ logger = logging.getLogger(__name__)
 _MCP_TOKEN_ENV = "WECHAT_AI_MCP_TOKEN"
 _DEFAULT_MCP_TOKEN = "wechat"
 _MCP_SCOPE = "wechat-ai"
+
+# WeChat inserts a group mention as "@显示名" followed by U+2005; the display
+# name itself may contain ordinary spaces, so only that separator ends it.
+_ROOM_MENTION_PATTERN = re.compile(
+    r"@([^\u2005\u00a0\u200b\u200c\u200d\n\r]{1,64})[\u2005\u00a0\u200b\u200c\u200d]"
+)
+# Room display name -> username, rebuilt at most once per minute per room. A
+# room rename or nickname change may lag by the TTL, never by a full restart.
+_ROOM_MENTION_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
+_ROOM_MENTION_LOCK = threading.Lock()
+_ROOM_MENTION_TTL_SECONDS = 60.0
+_AT_ALL_NAMES = {"所有人", "all", "All"}
+_TEXT_MESSAGE_TYPES = {1, 2}
+
+
+def _mention_names(text: Any) -> list[str]:
+    """Mention display names written into one message content."""
+    names: list[str] = []
+    for match in _ROOM_MENTION_PATTERN.finditer(str(text or "")):
+        name = match.group(1).strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def _room_mention_index(db: Any, chat_username: str) -> dict[str, str]:
+    """Map every display spelling in a room to its member username.
+
+    The mention text holds whatever WeChat displayed to the sender, which can
+    be the room nickname, a personal remark, or the global nickname. Every
+    spelling of the same member points at one username, best-effort only.
+    """
+    now = time.monotonic()
+    with _ROOM_MENTION_LOCK:
+        cached = _ROOM_MENTION_CACHE.get(chat_username)
+        if cached is not None and now - cached[0] < _ROOM_MENTION_TTL_SECONDS:
+            return cached[1]
+    index: dict[str, str] = {}
+    try:
+        members = db.get_room_member_list(chat_username) or []
+    except Exception:
+        members = []
+    for member in members:
+        username = str(getattr(member, "username", "") or "")
+        if not username:
+            continue
+        for field in ("room_remark", "remark", "nick_name", "display_name"):
+            name = str(getattr(member, field, "") or "").strip()
+            if name and name not in index:
+                index[name] = username
+    with _ROOM_MENTION_LOCK:
+        _ROOM_MENTION_CACHE[chat_username] = (now, index)
+    return index
+
+
+def _message_mentions(db: Any, chat_username: str, text: Any) -> Optional[dict[str, Any]]:
+    """Resolve the mentions in one room message; None when it has none."""
+    names = _mention_names(text)
+    if not names:
+        return None
+    index = _room_mention_index(db, chat_username)
+    users: list[dict[str, str]] = []
+    usernames: list[str] = []
+    seen: set[str] = set()
+    at_all = False
+    for name in names:
+        if name in _AT_ALL_NAMES:
+            at_all = True
+            continue
+        username = index.get(name, "")
+        key = username or name
+        if key in seen:
+            continue
+        seen.add(key)
+        users.append({"username": username, "name": name})
+        if username:
+            usernames.append(username)
+    return {"users": users, "usernames": usernames, "all": at_all}
 
 
 @dataclass
@@ -582,6 +662,19 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
             )
             payload["voice_to_text"] = transcript
             payload["text"] = f"【语音】{transcript}"
+        # Group @ mentions only exist as display names in the content. Resolve
+        # them once here so callers do not have to match nicknames themselves.
+        if (include_text and chat_username.endswith("@chatroom")
+                and local_type in _TEXT_MESSAGE_TYPES and payload.get("text")):
+            mentions = _message_mentions(db, chat_username, payload["text"])
+            if mentions is not None:
+                payload["at"] = mentions["users"]
+                payload["at_usernames"] = mentions["usernames"]
+                if mentions["all"]:
+                    payload["at_all"] = True
+                self_account = str(getattr(getattr(db, "user_info", None), "account", "") or "")
+                if self_account and self_account in mentions["usernames"]:
+                    payload["mentions_self"] = True
         return payload
 
     def _rows_for_contact(db: Any, contact: Any, limit: int, order: str = "desc") -> list[tuple]:
@@ -1256,18 +1349,22 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
         recipient_name: str,
         message: str,
         at_user_name: Optional[str] = None,
+        quote_message: Optional[str] = None,
         dry_run: bool = False,
         wait_seconds: Optional[float] = 12,
     ) -> str:
         """
         Send a text message to a user or group via RPA.
         Supports @mention in groups. Set dry_run=true to resolve the target without sending.
+        quote_message quotes a visible message with that text (wechat-ai searches the
+        current chat view), making the reply a WeChat quote message without an @.
         wait_seconds controls whether the local RPA execution result is awaited.
         Only executed confirms a database-verified send. For queued/timeout,
         query get_rpa_result(action_id). On failed, inspect recent messages;
         never automatically resend an unconfirmed message.
         """
         message = str(message or "")
+        quote_message = str(quote_message or "").strip() or None
         if not message:
             return _json({"status": "invalid_request", "message": "message is required"})
 
@@ -1284,6 +1381,7 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
             "username": username,
             "nickname": nickname,
             "at_list": [at_user_name] if at_user_name else [],
+            "quote_message": quote_message,
             "is_chatroom": is_chatroom,
             "create_time": int(time.time()),
         }
@@ -1293,6 +1391,7 @@ def create_app(user_info: UserInfo, config: dict, bot: Any = None) -> FastMCP:
             "resolved": resolved,
             "message_preview": message[:200],
             "at_user_name": at_user_name,
+            "quote_message": quote_message,
         }
         if dry_run:
             return _json(response)

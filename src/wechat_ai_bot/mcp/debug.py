@@ -421,6 +421,7 @@ def _register_dashboard_api_routes(mcp: Any, bot: Any, config: Any, prefix: str)
         target = str(payload.get("target") or payload.get("recipient_name") or "").strip()
         content = str(payload.get("content") or payload.get("message") or "")
         at_user_name = str(payload.get("at_user_name") or "").strip() or None
+        quote_message = str(payload.get("quote_message") or "").strip() or None
         try:
             wait_seconds = float(payload.get("wait_seconds", 8))
         except (TypeError, ValueError):
@@ -451,6 +452,7 @@ def _register_dashboard_api_routes(mcp: Any, bot: Any, config: Any, prefix: str)
             target=resolved_target,
             is_chatroom=bool(contact and contact.is_chatroom),
             at_user_name=at_user_name,
+            quote_message=quote_message,
             result_queue=result_queue,
         )
         service = getattr(bot, "rpa_service", None)

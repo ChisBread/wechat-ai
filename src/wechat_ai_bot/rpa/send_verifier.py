@@ -142,6 +142,13 @@ class SendVerifier:
             # match. This is explicitly metadata verification, not audio identity.
             return duration > 0 and abs(duration - action.recording_seconds) <= 2
         if action.action_type == RPAActionType.SEND_TEXT_MESSAGE:
+            if row[2] == MessageType.Quote:
+                # WeChat stores a quote reply as an appmsg whose reply text is
+                # not exposed by chat_message_text. A new self-sent quote row
+                # after the send watermark is the strongest DB evidence there
+                # is; only a quoted send may claim it, and the RPA queue
+                # serializes our sends, so another quote row cannot race in.
+                return bool(action.quote_message)
             if row[2] not in (MessageType.Text, MessageType.Text2):
                 return False
             if action.at_user_name:
