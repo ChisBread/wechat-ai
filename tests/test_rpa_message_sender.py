@@ -266,5 +266,29 @@ class MessageSenderMentionTest(unittest.TestCase):
         self.assertEqual(sender._mention_candidates("y", [row], 600, 520), [row])
 
 
+class MessageSenderQuoteDraftTest(unittest.TestCase):
+    def test_text_only_verification_ignores_the_quote_bar_copy(self):
+        window = DummyWindowManager()
+        sender = MessageSender(window)
+        with patch("wechat_ai_bot.rpa.message_sender.set_clipboard_text", return_value=True), \
+             patch("wechat_ai_bot.rpa.message_sender.get_clipboard_text", return_value="answer") as copied, \
+             patch("wechat_ai_bot.rpa.message_sender.enabled_send_button", return_value=[720, 920, 780, 960]), \
+             patch("wechat_ai_bot.rpa.message_sender.pyautogui") as gui:
+            self.assertTrue(sender.send_message(
+                "answer", clear_input_box=False, activate_input_box=False, expect_text_only=True,
+            ))
+            # Only the post-paste read happens; a pre-paste read would copy the
+            # quote bar text instead of a draft prefix.
+            self.assertEqual(copied.call_count, 1)
+            gui.hotkey.assert_any_call("ctrl", "v")
+
+
+class QuoteTargetComparisonTest(unittest.TestCase):
+    def test_mention_chips_spaces_and_separators_are_ignored(self):
+        from wechat_ai_bot.rpa.action_handlers.send_text_message_handler import _comparable
+        self.assertEqual(_comparable("@Nemu\u2005 senior vice"), "Nemuseniorvice")
+        self.assertEqual(_comparable(" @Nemu  你好\u200b"), "Nemu你好")
+
+
 if __name__ == "__main__":
     unittest.main()

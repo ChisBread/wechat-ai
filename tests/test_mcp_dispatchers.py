@@ -56,6 +56,26 @@ class QueueCommandDispatcherTest(unittest.TestCase):
         self.assertTrue(action.is_chatroom)
         self.assertEqual(action.at_user_name, "Bob")
 
+    def test_dispatch_text_message_preserves_quote_target(self):
+        bot = DummyBot()
+        dispatcher = QueueCommandDispatcher(bot, UserInfo(account="me"))
+
+        dispatcher.dispatch(
+            "msg/me/rpa_action",
+            {
+                "local_type": MessageType.Text,
+                "message_content": "answer",
+                "nickname": "Room",
+                "is_chatroom": True,
+                "at_list": [],
+                "quote_message": "the question",
+            },
+        )
+
+        action = bot.rpa_task_queue.get_nowait()
+        self.assertEqual(action.quote_message, "the question")
+        self.assertIsNone(action.at_user_name)
+
     def test_dispatch_rpa_queues_announcement(self):
         bot = DummyBot()
         dispatcher = QueueCommandDispatcher(bot, UserInfo(account="me"))

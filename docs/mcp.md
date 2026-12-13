@@ -201,7 +201,7 @@ MCP 工具参数一律使用 `snake_case`，不要把 Web API、RPA action 或�
 
 | 工具 | 参数 | 说明 |
 | --- | --- | --- |
-| `send_text_msg` | `recipient_name: str`，`message: str`，`at_user_name: str \| null = null`，`dry_run: bool = false`，`wait_seconds: float = 12` | 给联系人或群聊发文本。群聊 @ 使用 `at_user_name`，不要把 `@成员名` 手写进 `message`。 |
+| `send_text_msg` | `recipient_name: str`，`message: str`，`at_user_name: str \| null = null`，`quote_message: str \| null = null`，`dry_run: bool = false`，`wait_seconds: float = 12` | 给联系人或群聊发文本。群聊 @ 使用 `at_user_name`，引用某条消息用 `quote_message`（当前聊天窗口里的消息正文）；不要把 `@成员名` 手写进 `message`。 |
 | `send_file_msg` | `recipient_name: str`，`file_path: str \| null = null`，`dry_run: bool = false`，`wait_seconds: float \| null = 12`，`file_base64: str \| null = null`，`file_name: str \| null = null` | `file_path` 与 `file_base64` 必须且只能提供一种。路径须在容器内可读；上传支持裸 base64 或 Data URI，解码后最大 10 MiB。 |
 | `send_voice_msg` | `recipient_name: str`，`file_path: str \| null = null`，`audio_base64: str \| null = null`，`dry_run: bool = false`，`wait_seconds: float \| null = 12` | 两种音频输入必须且只能提供一种。发送原生语音条；不支持 @，不包含 TTS。 |
 | `send_image_msg` | `recipient_name: str`，`image_base64: str`，`mime_type: str \| null = "image/png"`，`file_name: str \| null = null`，`dry_run: bool = false`，`wait_seconds: float \| null = 12` | 支持裸 base64 或 `data:image/png;base64,` 前缀；真实格式以文件头为准，MIME 与扩展名自动纠正。不支持 `at_user_name`。 |
@@ -350,7 +350,7 @@ Dashboard 状态中的 `services.voice_transcription` 提供开关、等待数�
 
 ### 群聊 @ 协议
 
-群聊 @ 必须通过 `send_text_msg.at_user_name` 表达，`message` 只放真正要发送的正文。比如用户要求“在测试群 @Bread 发送 机器人测试”，调用应写成：
+群聊 @ 必须通过 `send_text_msg.at_user_name` 表达，`message` 只放真正要发送的正文。若回复要指向被回复的那条消息，也可以用 `quote_message` 改为引用回复，两种方式二选一。比如用户要求“在测试群 @Bread 发送 机器人测试”，调用应写成：
 
 ```json
 {
@@ -385,6 +385,32 @@ Dashboard 状态中的 `services.voice_transcription` 提供开关、等待数�
 - RPA 只点击新出现且完整昵称精确匹配的唯一可见候选（包含向聊天区左侧伸出的弹窗，短昵称漏检时裁出变化区域放大识别），并在发送正文前复制输入框内容核对完整 `@昵称` 及分隔符。候选不明确、OCR/点击失败或结果不符时，会清空草稿并返回失败，不会退回按 Enter 选择首项或继续发送。昵称中的空格和大小写会保留，兼容微信 @ 芯片复制时带有的前置 U+2005 分隔符。失败时直接聚焦编辑区清空草稿，不使用可能隐藏主窗口的 Escape。
 - 文本发送前会回读完整草稿确认粘贴结果；文本和文件发送都要求发送按钮已呈绿色可用状态，才会点击按钮的实际位置。
 - 当前 MCP 协议一次只接受一个 `at_user_name`；需要多人 @ 时，应先确认前端 RPA 支持情况，避免自行拼接多个 `@`。
+
+### 引用回复
+
+`send_text_msg.quote_message` 把回复变成微信「引用消息」：传入当前聊天窗口里要引用的消息正文（通常就是被回复的问题），RPA 会在聊天区按文本找到最新的匹配气泡，右键选择「引用」，再粘贴正文发送。找不到气泡或菜单点选失败时，正文仍按普通文本发出，不会丢回复；响应的 `result.quoted` 表示是否真的带上了引用。
+
+```json
+{
+  "tool": "send_text_msg",
+  "arguments": {
+    "recipient_name": "测试群",
+    "message": "按征求意见稿，机上查验看 CCC 标识和额定能量。",
+    "quote_message": "@Nemu senior vice president 是什么",
+    "wait_seconds": 20
+  }
+}
+```
+
+注意：
+
+- 引用条属于草稿但不参与编辑器文本复制，所以带引用发送时只校验正文本身。
+- 引用消息在数据库里是 appmsg，正文不经 `chat_message_text` 解码；发送核验接受“发送后新增的本人引用消息”作为落地证据。
+- 引用与 @ 是两种指代方式，同一条消息不要同时传 `quote_message` 和 `at_user_name`。
+
+### 群聊 @ 解析
+
+`get_recent_messages` 等消息接口会解析群聊文本里的 @：`at` 是 `[{username, name}]`，`at_usernames` 是解析出的 username 列表，`at_all` 表示 `@所有人`；解析结果包含当前登录账号时附带 `mentions_self: true`。解析依赖群成员显示名（群昵称、备注、昵称均可），成员改名后索引最多缓存 60 秒。
 
 ### 返回状态
 
