@@ -78,6 +78,10 @@ class QuoteImagePayloadTests(unittest.TestCase):
             self.assertNotIn("base64", message)
             self.assertNotIn("quote_base64", message)
 
+    def test_missing_quote_keeps_the_reply_text(self):
+        reply = self.message(QuoteMessage, MessageType.Quote, content="Thanks", quote_message=None)
+        self.assertEqual(reply.to_text(), "Thanks")
+
     def test_image_and_emoji_quote_metadata_and_image_block(self):
         for cls, local_type in ((ImageMessage, MessageType.Image), (EmojiMessage, MessageType.Emoji)):
             with self.subTest(local_type=local_type):

@@ -416,7 +416,7 @@ class VisualTextMessage:
 @dataclass
 class QuoteMessage(TextMessage):
     # 引用消息
-    quote_message: Message
+    quote_message: Optional[Message]
 
     def to_json(self) -> dict:
         data = super().to_json()
@@ -442,6 +442,8 @@ class QuoteMessage(TextMessage):
         return data
 
     def to_text(self):
+        if self.quote_message is None:
+            return self.content
         if self.quote_message.local_type == MessageType.Quote:
             # 防止递归引用
             return f"{self.content}\n引用：{self.quote_message.contact.display_name}: {self.quote_message.content}"
