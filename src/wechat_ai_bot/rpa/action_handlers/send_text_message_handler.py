@@ -13,6 +13,7 @@ from wechat_ai_bot.rpa.action_handlers.base_handler import (
     RPAAction,
     RPAActionType,
 )
+from wechat_ai_bot.rpa.send_verifier import require_selected_recipient
 
 # The WeChat context menu labels we rely on. The menu opens above or below the
 # pointer depending on the screen edge, so OCR must see the whole popup.
@@ -86,6 +87,7 @@ class SendTextMessageHandler(BaseActionHandler):
                 return False
             if not self.window_manager.switch_session(action.target):
                 return False
+            require_selected_recipient(self.controller, action)
             quoted = False
             if action.quote_message:
                 quoted = self._quote_message(action.quote_message)
@@ -102,6 +104,8 @@ class SendTextMessageHandler(BaseActionHandler):
             # A quote reference is part of the draft, not of the editable text,
             # so the reply must append to it instead of clearing the input.
             keep_draft = quoted or action.at_user_name is not None
+            if action.quote_message or action.at_user_name:
+                require_selected_recipient(self.controller, action)
             return self.controller.message_sender.send_message(
                 action.content,
                 clear_input_box=not keep_draft,
