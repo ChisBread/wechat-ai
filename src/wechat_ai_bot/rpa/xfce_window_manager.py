@@ -1176,6 +1176,33 @@ class XFCEWindowManager:
             return [self.current_window.get(k) for k in ["MSG_TOP_X","MSG_TOP_Y","MSG_WIDTH","MSG_HEIGHT"]]
         return None
 
+    def require_chat_foreground(self) -> None:
+        active = self._active_window()
+        if not active or active.id != self.window_id:
+            raise RuntimeError("WeChat main window is not in the foreground")
+
+    def read_chat_title(self) -> Optional[str]:
+        """Read the foreground chat header, never the session cache or search results."""
+        geometry = self.refresh_window_geometry()
+        region = self.get_message_region()
+        if not geometry or not self.window_aligned or region is None:
+            raise RuntimeError("WeChat main window layout is unavailable")
+        self.require_chat_foreground()
+        left, bottom, _, _ = region
+        width = geometry["width"] - left - 120  # Exclude the right-side header controls.
+        top = 30
+        if width <= 0 or not top < bottom <= geometry["height"]:
+            return None
+        shot = self.image_processor.take_screenshot(
+            region=[geometry["x"] + left, geometry["y"] + top, width, bottom - top],
+        )
+        if shot is None:
+            return None
+        rows = self.ocr_processor.process_image(image=shot)
+        if len(rows) != 1:
+            return None
+        return rows[0]["label"].strip() or None
+
     def switch_session(self, target: str) -> bool:
         self.logger.info("Switching session to: %s", target)
         time.sleep(self.action_delay); _xdotool("key", "ctrl+f")

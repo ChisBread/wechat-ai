@@ -24,6 +24,26 @@ class SendVerificationError(RuntimeError):
     pass
 
 
+def filehelper_username_for_title(title: str | None) -> str | None:
+    return "filehelper" if title in ("文件传输助手", "File Transfer Assistant") else None
+
+
+def exact_contact_usernames(db, title: str, *, reserve_filehelper: bool = False) -> set[str]:
+    # The database search also returns fuzzy matches.
+    candidates = {
+        contact.username
+        for contact in db.get_contact_by_display_name(title)
+        if title in {
+            str(getattr(contact, field, "") or "")
+            for field in ("username", "display_name", "remark", "nick_name", "alias")
+        }
+    }
+    if reserve_filehelper and (filehelper := filehelper_username_for_title(title)):
+        # The built-in title is localized, independently of the contact row.
+        candidates.add(filehelper)
+    return candidates
+
+
 class SendVerifier:
     """Match a new, server-acknowledged row in the intended conversation.
 
@@ -62,17 +82,7 @@ class SendVerifier:
             return direct.username
         if action.target_username:
             raise SendVerificationError("Recipient username unavailable; send was not attempted")
-        # The database search also returns fuzzy matches. Never use them as
-        # evidence for a send to a different or ambiguously named conversation.
-        contacts = self.db.get_contact_by_display_name(target)
-        exact = {
-            contact.username
-            for contact in contacts
-            if target in {
-                str(getattr(contact, field, "") or "")
-                for field in ("username", "display_name", "remark", "nick_name", "alias")
-            }
-        }
+        exact = exact_contact_usernames(self.db, target)
         if len(exact) != 1:
             raise SendVerificationError("Recipient is missing or ambiguous; send was not attempted")
         return exact.pop()
