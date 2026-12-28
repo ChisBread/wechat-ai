@@ -44,6 +44,32 @@ def exact_contact_usernames(db, title: str, *, reserve_filehelper: bool = False)
     return candidates
 
 
+def require_selected_recipient(controller, action) -> None:
+    """Check the live chat header on backends that can read it (XFCE)."""
+    window = controller.window_manager
+    read_title = getattr(window, "read_chat_title", None)
+    if not callable(read_title):
+        return
+
+    title = read_title()
+    if not title or title.endswith(("…", "...")):
+        raise SendVerificationError("Cannot read the full WeChat chat title")
+    if not action.target_username or not controller.db.is_available:
+        raise SendVerificationError("Cannot verify the selected WeChat recipient")
+
+    # Keep literal titles as candidates too: "Team (6)" can itself be a name.
+    candidates = exact_contact_usernames(controller.db, title, reserve_filehelper=True)
+    count = re.fullmatch(r"(.+?) *(?:\([0-9]+\)|（[0-9]+）)", title)
+    if count:
+        candidates.update(
+            name for name in exact_contact_usernames(controller.db, count[1])
+            if name.endswith("@chatroom")
+        )
+    if candidates != {action.target_username}:
+        raise SendVerificationError("WeChat chat title does not uniquely identify the intended recipient")
+    window.require_chat_foreground()
+
+
 class SendVerifier:
     """Match a new, server-acknowledged row in the intended conversation.
 

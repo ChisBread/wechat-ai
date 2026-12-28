@@ -8,6 +8,7 @@ from wechat_ai_bot.rpa.action_handlers.base_handler import (
     RPAAction,
     RPAActionType,
 )
+from wechat_ai_bot.rpa.send_verifier import require_selected_recipient
 from wechat_ai_bot.utils.helpers import copy_file_to_clipboard
 
 
@@ -36,6 +37,7 @@ class SendFileHandler(BaseActionHandler):
                 return False
             if not self.window_manager.switch_session(action.target):
                 return False
+            require_selected_recipient(self.controller, action)
             if not self.controller.message_sender.clear_input_box():
                 return False
             if not copy_file_to_clipboard(str(path)):
@@ -44,6 +46,7 @@ class SendFileHandler(BaseActionHandler):
             time.sleep(self.controller.window_manager.action_delay)
             pyautogui.hotkey("ctrl", "v")
             time.sleep(max(1.0, self.controller.window_manager.action_delay))
+            require_selected_recipient(self.controller, action)
             return self.ui_helper.click_send_button()
         finally:
             self._cleanup()
