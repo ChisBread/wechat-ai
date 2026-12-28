@@ -139,16 +139,19 @@ class MQTTService:
                         self.logger.error("SendTextMessageAction is not available")
                         return
                     at_list = payload.get("at_list") or []
+                    quote_message = str(payload.get("quote_message") or "").strip() or None
                     if len(at_list) == 0:
                         action = SendTextMessageAction(
                             content=payload.get("message_content"),
                             target=payload.get("nickname"),
+                            quote_message=quote_message,
                         )
                     else:
                         action = SendTextMessageAction(
                             content=payload.get("message_content"),
                             target=payload.get("nickname"),
                             at_user_name=at_list[0],
+                            quote_message=quote_message,
                         )
                 elif local_type == MessageType.File:
                     if SendFileAction is None:

@@ -42,6 +42,7 @@ class MessageSender:
         message: str,
         clear_input_box: bool = True,
         activate_input_box: bool = True,
+        expect_text_only: bool = False,
     ) -> bool:
         """
         发送文本消息。
@@ -49,6 +50,8 @@ class MessageSender:
             message (str): 消息内容。
             clear_input_box (bool): 是否先清空输入框。
             activate_input_box (bool): 是否先激活输入框。
+            expect_text_only (bool): 编辑器带引用条时，剪贴板只返回正文本身，
+                不能拿引用条文本当草稿前缀比较。
         Returns:
             bool: 是否已执行发送点击；实际发送成功由 RPAController 回查数据库确认。
         """
@@ -60,7 +63,10 @@ class MessageSender:
                 time.sleep(0.3)
                 pyautogui.press("delete")
                 time.sleep(0.3)
-            prefix = "" if clear_input_box else self._read_input_text()
+            # With a quote reference the editor copy returns only the typed
+            # text, so a pre-paste draft read would capture the quote bar and
+            # make the comparison impossible.
+            prefix = "" if clear_input_box or expect_text_only else self._read_input_text()
             if prefix is None:
                 self.logger.warning("Cannot read the existing draft; send aborted")
                 return False
@@ -70,7 +76,11 @@ class MessageSender:
             time.sleep(0.3)
             actual = self._read_input_text()
             expected = prefix + message
-            if actual is None or actual.replace("\r\n", "\n") != expected.replace("\r\n", "\n"):
+            if expect_text_only:
+                matched = actual is not None and actual.replace("\r\n", "\n").strip() == message.strip()
+            else:
+                matched = actual is not None and actual.replace("\r\n", "\n") == expected.replace("\r\n", "\n")
+            if not matched:
                 self.logger.warning("Editor did not contain the intended text; send aborted")
                 self.clear_input_box()
                 return False

@@ -74,6 +74,25 @@ def test_unrelated_or_unconfirmed_rows_never_count_as_success(db, candidate):
         verifier.verify(action)
 
 
+def test_quoted_reply_is_verified_by_its_quote_row(db):
+    action = SendTextMessageAction(content="answer", target="Alice", quote_message="question")
+    verifier, action = prepared(db, action, baseline=[row(local_id=1)])
+    db.get_messages_by_username.return_value = [
+        row(local_id=2, kind=MessageType.Quote, text=""),
+        row(local_id=1),
+    ]
+    result = verifier.verify(action)
+    assert result["verified"] is True
+    assert result["local_id"] == 2
+
+
+def test_quote_row_does_not_confirm_a_plain_send(db):
+    verifier, action = prepared(db, baseline=[])
+    db.get_messages_by_username.return_value = [row(kind=MessageType.Quote, text="")]
+    with pytest.raises(SendVerificationError):
+        verifier.verify(action)
+
+
 def test_existing_pending_row_becoming_sent_does_not_confirm_another_send(db):
     verifier, action = prepared(db, baseline=[row(server_id=0)])
     db.get_messages_by_username.return_value = [row()]

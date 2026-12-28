@@ -121,6 +121,7 @@ class QueueCommandDispatcher:
                 target=str(payload.get("nickname") or payload.get("target") or ""),
                 is_chatroom=bool(payload.get("is_chatroom")),
                 at_user_name=at_list[0] if at_list else None,
+                quote_message=str(payload.get("quote_message") or "").strip() or None,
             )
         if local_type == MessageType.File:
             from wechat_ai_bot.rpa.action_handlers import SendFileAction
