@@ -54,7 +54,9 @@ class Bot:
         self._components: List[Any] = []
 
         # ---- RPA Components ----
-        self.image_processor = ImageProcessor()
+        self.image_processor = ImageProcessor(
+            lazy_load=not bool(self.config.get("visual_message.enabled", False)),
+        )
         self.ocr_processor = OCRProcessor(
             ocr_config=self.config.get("rpa.ocr", {})
         )
