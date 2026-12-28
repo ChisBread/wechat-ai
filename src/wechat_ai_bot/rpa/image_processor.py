@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import random
+from threading import Lock
 from typing import Dict, List, Optional, Tuple
 
 import mss
@@ -24,12 +25,14 @@ class ImageProcessor:
     支持截图、目标检测、绘制检测框、像素颜色获取、生成带文字的图片等。
     """
 
-    def __init__(self):
+    def __init__(self, *, lazy_load: bool = False):
         """
         初始化 ImageProcessor，不加载模型，仅保存配置。
         """
         self.logger = logging.getLogger(self.__class__.__name__)
         self.model_path = get_model_path("msg_rec.pt")
+        self.lazy_load = lazy_load
+        self._load_lock = Lock()
         self.yolo: Optional[YOLO] = None
         self.box_color_dict = {}
         self.yolo_stride = 32
@@ -37,9 +40,11 @@ class ImageProcessor:
         self._init_color_config()
 
     def setup(self):
-        """
-        加载 YOLO 模型。
-        """
+        """非懒加载模式下，启动时加载 YOLO 模型。"""
+        if not self.lazy_load:
+            self._load_yolo()
+
+    def _load_yolo(self):
         self.logger.info(f"加载 YOLO 模型: {self.model_path}")
         try:
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -125,6 +130,10 @@ class ImageProcessor:
         Returns:
             List[Dict]: 检测结果列表。
         """
+        if self.lazy_load and self.yolo is None:
+            with self._load_lock:
+                if self.yolo is None:
+                    self._load_yolo()
         if self.yolo is None:
             self.logger.error("YOLO 模型未加载")
             return []

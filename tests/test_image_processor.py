@@ -1,6 +1,7 @@
 import sys
 import types
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -26,6 +27,25 @@ from wechat_ai_bot.rpa.image_processor import ImageProcessor
 
 
 class ImageProcessorTest(unittest.TestCase):
+    @patch("wechat_ai_bot.rpa.image_processor.YOLO")
+    def test_default_setup_loads_model(self, yolo):
+        processor = ImageProcessor()
+        processor.setup()
+        yolo.assert_called_once_with(processor.model_path)
+        self.assertIs(processor.yolo, yolo.return_value)
+
+    @patch("wechat_ai_bot.rpa.image_processor.YOLO")
+    def test_lazy_setup_loads_once_on_first_detection(self, yolo):
+        processor = ImageProcessor(lazy_load=True)
+        processor.setup()
+        yolo.assert_not_called()
+        image = Image.new("RGB", (32, 32))
+        yolo.return_value.return_value = []
+        processor.detect_objects(image)
+        processor.detect_objects(image)
+        yolo.assert_called_once_with(processor.model_path)
+        self.assertEqual(yolo.return_value.call_count, 2)
+
     def test_resolve_yolo_imgsz_auto_uses_image_shape_aligned_to_stride(self):
         processor = ImageProcessor()
         image = Image.new("RGB", (736, 1601), "white")
