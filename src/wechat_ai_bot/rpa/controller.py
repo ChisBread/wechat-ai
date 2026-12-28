@@ -176,6 +176,8 @@ class RPAController:
         try:
             ensure_ready = getattr(self.window_manager, "ensure_action_ready", None)
             if callable(ensure_ready) and not ensure_ready(action):
+                if requires_verification:
+                    action.execution_result["error"] = "WeChat window preflight failed before sending"
                 self.logger.error("RPA preflight failed for %s", action.action_type.name)
                 return False
 
