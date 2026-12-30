@@ -382,11 +382,14 @@ class StartupSessionTest(WindowManagerFixture):
                     self.assertNotIn(("xdotool", "key", "Return"), calls)
                     clicks = [call for call in calls if "click" in call]
                     self.assertEqual(len(clicks), int(expected))
+                    self.assertNotIn(("xdotool", "key", "Escape"), calls)
                     if expected:
-                        self.assertNotIn(("xdotool", "key", "Escape"), calls)
                         self.assertEqual(clicks[0], ("xdotool", "mousemove", "177", "135", "click", "1"))
                     else:
-                        self.assertEqual(calls[-1], ("xdotool", "key", "Escape"))
+                        self.assertEqual(
+                            calls[-2:],
+                            [("xdotool", "key", "ctrl+a"), ("xdotool", "key", "BackSpace")],
+                        )
 
     def test_search_does_not_type_into_another_active_window(self):
         self.manager.window_id = "123"
