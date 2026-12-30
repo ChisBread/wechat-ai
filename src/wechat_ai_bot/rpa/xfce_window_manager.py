@@ -953,9 +953,11 @@ class XFCEWindowManager:
             self.logger.info("Opened startup session candidate; waiting for title and layout verification")
             return True
         finally:
-            # Once a result opens, Escape hides the main WeChat window.
+            # Escape can hide the main Linux WeChat window to the tray even when
+            # no search result was selected. Clear the search box instead.
             if search_started and not selected:
-                _run("xdotool", "key", "Escape")
+                _run("xdotool", "key", "ctrl+a")
+                _run("xdotool", "key", "BackSpace")
 
     def _init_startup_layout(self) -> bool:
         valid = self._init_window_part_size()
