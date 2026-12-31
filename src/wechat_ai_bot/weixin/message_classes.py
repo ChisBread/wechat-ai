@@ -35,6 +35,7 @@ class MessageType:
     System = 10000
     File = 25769803825
     FileWait = 317827579953
+    GifFile = 34359738417  # an animated picture too large for a sticker
     LinkMessage = 21474836529
     LinkMessage2 = 292057776177
     Music = 12884901937

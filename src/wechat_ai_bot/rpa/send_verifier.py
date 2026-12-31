@@ -171,19 +171,21 @@ class SendVerifier:
                     return False
                 text = text[match.end():]
             return text.replace("\r\n", "\n") == action.content.replace("\r\n", "\n")
-        if row[2] not in (MessageType.Image, MessageType.File, MessageType.FileWait):
+        kinds = {MessageType.Image: "img", MessageType.Video: "videomsg", MessageType.Emoji: "emoji"}
+        if row[2] not in (*kinds, MessageType.File, MessageType.FileWait, MessageType.GifFile):
             return False
         try:
             root = ElementTree.fromstring(text)
         except ElementTree.ParseError:
             return False
-        if row[2] == MessageType.Image:
-            hashes = [node.get("md5", "") for node in root.iter("img")]
+        if row[2] in kinds:
+            # A re-encoded video may carry the original hash in rawmd5 instead of md5.
+            hashes = [node.get(name, "") for node in root.iter(kinds[row[2]]) for name in ("md5", "rawmd5")]
         else:
             hashes = [
                 node.text or ""
                 for attach in root.iter("appattach")
-                for tag in ("md5", "filemd5")
+                for tag in ("md5", "filemd5", "emoticonmd5")
                 for node in attach.iter(tag)
             ]
             if not any(value.strip() for value in hashes):

@@ -172,6 +172,26 @@ def test_media_requires_matching_content_hash(db, tmp_path, kind, matching):
             verifier.verify(action)
 
 
+@pytest.mark.parametrize("kind, text", [
+    (MessageType.Video, '<msg><videomsg md5="{}"/></msg>'),
+    (MessageType.Video, '<msg><videomsg md5="other" rawmd5="{}"/></msg>'),
+    (MessageType.Emoji, '<msg><emoji md5="{}"/></msg>'),
+    (MessageType.GifFile, "<msg><appmsg><type>8</type><appattach><emoticonmd5>{}</emoticonmd5></appattach></appmsg></msg>"),
+])
+@pytest.mark.parametrize("matching", [True, False])
+def test_video_sticker_and_large_gif_confirm_a_file_send(db, tmp_path, kind, text, matching):
+    path = tmp_path / "media"
+    path.write_bytes(b"synthetic media")
+    digest = hashlib.md5(path.read_bytes()).hexdigest() if matching else "different-file"
+    verifier, action = prepared(db, SendFileAction(file_path=str(path), target="Alice"))
+    db.get_messages_by_username.return_value = [row(kind=kind, text=text.format(digest))]
+    if matching:
+        assert verifier.verify(action)["verified"]
+    else:
+        with pytest.raises(SendVerificationError):
+            verifier.verify(action)
+
+
 @pytest.mark.parametrize("kind", [MessageType.File, MessageType.FileWait])
 @pytest.mark.parametrize("tag", ["md5", "filemd5"])
 @pytest.mark.parametrize("wrapped", [True, False])
