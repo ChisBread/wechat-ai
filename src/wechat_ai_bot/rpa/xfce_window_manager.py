@@ -1221,17 +1221,93 @@ class XFCEWindowManager:
             return None
         return rows[0]["label"].strip() or None
 
+    # Search result groups that hold real chats. 搜索网络结果 can come first, so
+    # Return may open a web page and leave the previous chat in front.
+    CHAT_RESULT_GROUPS = {"功能", "联系人", "群聊", "最常使用"}
+    OTHER_RESULT_GROUPS = {"搜索网络结果", "聊天记录", "公众号", "服务号", "小程序", "收藏"}
+
+    @staticmethod
+    def _same_chat(shown: str, target: str) -> bool:
+        def normalize(text):
+            return "".join(str(text).split())
+
+        # A group title may end in its member count.
+        return normalize(target) in {normalize(shown), normalize(re.sub(r"[（(]\d+[)）]\s*$", "", shown))}
+
+    def shown_chat(self) -> Optional[str]:
+        """Title of the open chat from WeChat's controls. "" without one, None when unreadable."""
+        rows = self.accessibility.read(self._whole_window())
+        if rows is None:
+            return None
+        messages = self._message_list(rows)
+        if messages is None:
+            return ""
+        # The title is indented a little from the left edge of the messages below it.
+        titles = [row for row in rows
+                  if messages[0] < row["pixel_bbox"][0] <= messages[0] + 60
+                  and 30 <= (row["pixel_bbox"][1] + row["pixel_bbox"][3]) / 2 < messages[1]]
+        return min(titles, key=lambda row: row["pixel_bbox"][0])["label"] if titles else ""
+
+    def _wait_for(self, check, seconds: float = 3.0):
+        deadline = time.monotonic() + seconds
+        while True:
+            found = check()
+            if found or time.monotonic() > deadline:
+                return found
+            time.sleep(0.05)
+
+    def _chat_result(self, target: str) -> Optional[list]:
+        """Screen box of the only search result that is exactly this chat."""
+        rows = self.accessibility.labels(self._whole_window(), popup=True)
+        group, boxes = "", []
+        for row in sorted(rows, key=lambda row: row["pixel_bbox"][1]):
+            text = row["label"].split("\n")[0].strip()
+            if text in self.CHAT_RESULT_GROUPS | self.OTHER_RESULT_GROUPS:
+                group = text
+            elif group in self.CHAT_RESULT_GROUPS and "".join(text.split()) == "".join(target.split()):
+                boxes.append(row["pixel_bbox"])
+        return boxes[0] if len(boxes) == 1 else None
+
     def switch_session(self, target: str) -> bool:
         self.logger.info("Switching session to: %s", target)
+        shown = self.shown_chat()
+        if shown is None:
+            opened = self._switch_by_return(target)
+        else:
+            opened = self._same_chat(shown, target) or self._switch_by_result(target)
+        if not opened:
+            return False
+        self.last_switch_session = target
+        self.last_switch_session_time = time.time()
+        self.current_session_name = target
+        return True
+
+    def _search(self, target: str) -> bool:
         time.sleep(self.action_delay); _xdotool("key", "ctrl+f")
         time.sleep(self.action_delay)
         if not set_clipboard_text(target): return False
         time.sleep(self.action_delay); _xdotool("key", "ctrl+v")
+        return True
+
+    def _switch_by_return(self, target: str) -> bool:
+        if not self._search(target): return False
         time.sleep(self.action_delay); _xdotool("key", "Return")
         time.sleep(self.switch_contact_delay)
-        self.last_switch_session = target
-        self.last_switch_session_time = time.time()
-        self.current_session_name = target
+        return True
+
+    def _switch_by_result(self, target: str) -> bool:
+        """Click the exact chat, then make sure it is the one that opened."""
+        if not self._search(target): return False
+        box = self._wait_for(lambda: self._chat_result(target))
+        if box is None:
+            self.logger.warning("Search has no single exact chat; nothing was opened")
+            if self.accessibility.labels(self._whole_window(), popup=True):
+                _xdotool("key", "Escape")  # closes the results; without them it would hide WeChat
+            return False
+        pyautogui.click(int((box[0] + box[2]) / 2), int((box[1] + box[3]) / 2))
+        if not self._wait_for(lambda: self._same_chat(self.shown_chat() or "", target)):
+            self.logger.warning("The opened chat is not the requested one; nothing will be sent")
+            return False
         return True
 
     def get_current_session_name(self) -> str:

@@ -81,16 +81,20 @@ class AccessibilityReader:
         return answer["labels"]
 
     def labels(self, region, *, popup: bool = False) -> list[dict]:
-        """Named controls whose centre lies in region [x, y, width, height]. Empty when unavailable.
+        """Named controls whose centre lies in region [x, y, width, height]. Empty when unavailable."""
+        return self.read(region, popup=popup) or []
+
+    def read(self, region, *, popup: bool = False) -> Optional[list[dict]]:
+        """As labels(), but None when the controls cannot be read at all.
 
         popup: only controls outside the main window. Chat text covered by a menu
         still counts as showing there, although a screenshot would not contain it.
         """
         if not self.enabled:
-            return []
+            return None
         with self._lock:
             if time.monotonic() < self._quiet_until:
-                return []
+                return None
             try:
                 found = self._ask()
             except Exception as exc:
@@ -98,7 +102,7 @@ class AccessibilityReader:
                 self._quiet_until = time.monotonic() + self.retry_after
                 self.logger.info("Accessibility labels unavailable (%s); using OCR", exc)
                 self.close()
-                return []
+                return None
         left, top, width, height = map(int, region)
         items, taken = [], set()
         for text, x, y, w, h, in_popup in found:

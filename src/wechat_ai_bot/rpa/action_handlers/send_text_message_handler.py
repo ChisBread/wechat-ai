@@ -86,6 +86,7 @@ class SendTextMessageHandler(BaseActionHandler):
                 self.logger.error("SendTextMessageAction target is empty")
                 return False
             if not self.window_manager.switch_session(action.target):
+                action.execution_result["send_attempted"] = False  # nothing was typed yet
                 return False
             quoted = False
             if action.quote_message:
