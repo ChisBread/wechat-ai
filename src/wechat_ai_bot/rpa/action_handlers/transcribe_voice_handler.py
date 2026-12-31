@@ -6,6 +6,7 @@ import re
 import time
 
 import wechat_ai_bot.utils.mouse as mouse
+from wechat_ai_bot.rpa.accessibility import label_sources
 from .base_handler import BaseActionHandler, RPAAction, RPAActionType
 from wechat_ai_bot.weixin.message_content import message_content_text
 from wechat_ai_bot.weixin.parser.audio_parser import audio_transcript
@@ -77,12 +78,16 @@ class TranscribeVoiceHandler(BaseActionHandler):
         x, y = mouse.position()
         screen = mouse.size()
         left, top = max(0, int(x) - 220), max(0, int(y) - 380)
-        shot = self.image_processor.take_screenshot(
-            region=[left, top, min(600, screen.width - left), min(800, screen.height - top)],
-        )
+        region = [left, top, min(600, screen.width - left), min(800, screen.height - top)]
+        shot = self.image_processor.take_screenshot(region=region)
         if shot is None:
             return False
-        items = self.ocr_processor.process_image(image=shot)
+        return any(
+            self._click_transcribe_item(items, left, top)
+            for items in label_sources(self.window_manager, self.ocr_processor, shot, region, popup=True)
+        )
+
+    def _click_transcribe_item(self, items, left, top):
         # Bound diagnostic output: the screenshot may include surrounding chat.
         labels = [str(item.get("label", ""))[:80] for item in items[:30]]
         entries = [(self._menu_label(item), item.get("pixel_bbox")) for item in items]

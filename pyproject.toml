@@ -46,6 +46,7 @@ dependencies = [
     "openai==1.93.0",
     "boto3==1.39.3",
     "pyperclip==1.8.2",
+    "jeepney==0.9.0",
     "python-xlib==0.33",
     "Pillow>=10.0.0",
     "requests==2.34.2",
