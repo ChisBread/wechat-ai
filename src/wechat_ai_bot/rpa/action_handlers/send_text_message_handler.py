@@ -8,6 +8,7 @@ from typing import Optional
 from Levenshtein import ratio
 
 import wechat_ai_bot.utils.mouse as mouse
+from wechat_ai_bot.rpa.accessibility import label_sources
 from wechat_ai_bot.rpa.action_handlers.base_handler import (
     BaseActionHandler,
     RPAAction,
@@ -85,6 +86,7 @@ class SendTextMessageHandler(BaseActionHandler):
                 self.logger.error("SendTextMessageAction target is empty")
                 return False
             if not self.window_manager.switch_session(action.target):
+                action.execution_result["send_attempted"] = False  # nothing was typed yet
                 return False
             quoted = False
             if action.quote_message:
@@ -196,8 +198,15 @@ class SendTextMessageHandler(BaseActionHandler):
         shot = self.image_processor.take_screenshot(region=[left, top, width, height])
         if shot is None:
             return False
+        region = [left, top, width, height]
+        return any(
+            self._click_quote_item(items, left, top, shot.height)
+            for items in label_sources(self.window_manager, self.ocr_processor, shot, region, popup=True)
+        )
+
+    def _click_quote_item(self, items, left: int, top: int, height: int) -> bool:
         entries = []
-        for item in self.ocr_processor.process_image(image=shot):
+        for item in items:
             label = self._menu_label(item)
             box = item.get("pixel_bbox")
             if label and box:
@@ -219,7 +228,7 @@ class SendTextMessageHandler(BaseActionHandler):
         bottom_edge = min(
             (box[1] for label, box in entries
              if self._label_matches(label, QUOTE_MENU_BOTTOM_ANCHOR)),
-            default=shot.height,
+            default=height,
         )
         candidates = [
             box for label, box in entries

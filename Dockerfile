@@ -30,6 +30,7 @@ RUN apt-get update && \
         libpangocairo-1.0-0 libx11-6 libx11-xcb1 libxcomposite1 libxdamage1 \
         libxext6 libxfixes3 libxi6 libxrandr2 libxrender1 libxss1 libxtst6 \
         libatomic1 shared-mime-info desktop-file-utils stalonetray inotify-tools \
+        at-spi2-core \
         ffmpeg curl wget xclip xdotool wmctrl x11-utils x11-xserver-utils gnome-screenshot libgl1 \
         python3.12 python3.12-venv python3.12-dev python3-tk
 
@@ -94,6 +95,8 @@ ENV SELKIES_MANUAL_HEIGHT="1916"
 ENV QT_AUTO_SCREEN_SCALE_FACTOR="0"
 ENV QT_SCALE_FACTOR="1"
 ENV QT_FONT_DPI="96"
+# WeChat publishes its controls only when asked to.
+ENV QT_LINUX_ACCESSIBILITY_ALWAYS_ON="1"
 ENV YOLO_CONFIG_DIR="/config/.config/Ultralytics"
 # Explicit socket prevents root libpulse clients from chmodding the shared
 # PULSE_RUNTIME_PATH (/defaults) to 0700 and locking out the desktop user.
