@@ -11,6 +11,7 @@ from typing import Any, Optional
 import wechat_ai_bot.utils.mouse as pyautogui
 from wechat_ai_bot.rpa.linux_window_manager import WindowTypeEnum
 from wechat_ai_bot.rpa.image_processor import ImageProcessor
+from wechat_ai_bot.rpa.accessibility import AccessibilityReader
 from wechat_ai_bot.rpa.ocr_processor import OCRProcessor
 from wechat_ai_bot.utils.helpers import get_center_point, set_clipboard_text
 from wechat_ai_bot.utils.mouse import human_like_mouse_move
@@ -83,6 +84,7 @@ class XFCEWindowManager:
 
         self.image_processor = image_processor
         self.ocr_processor = ocr_processor
+        self.accessibility = AccessibilityReader(bool(self.rpa_config.get("accessibility", True)))
         self.last_switch_session = None
         self.last_switch_session_time = None
         self.current_session_name = ""
