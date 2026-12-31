@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 import wechat_ai_bot.utils.mouse as pyautogui
 from Levenshtein import ratio
 from PIL import ImageChops
+from wechat_ai_bot.rpa.accessibility import label_sources
 from wechat_ai_bot.rpa.editor import enabled_send_button
 from wechat_ai_bot.utils.helpers import (
     get_center_point,
@@ -238,13 +239,15 @@ class MessageSender:
         )
         if screenshot is None or screenshot.size != before.size:
             return None
-        results = ocr_processor.process_image(image=screenshot)
-        candidates = self._mention_candidates(
-            mention_name, results, region_width=region[2], region_height=region[3],
-        )
-        candidates = [item for item in candidates if self._candidate_changed(
-            before, screenshot, item["pixel_bbox"],
-        )]
+        for results in label_sources(self.window_manager, ocr_processor, screenshot, region):
+            candidates = self._mention_candidates(
+                mention_name, results, region_width=region[2], region_height=region[3],
+            )
+            candidates = [item for item in candidates if self._candidate_changed(
+                before, screenshot, item["pixel_bbox"],
+            )]
+            if candidates:
+                break
         if not candidates:
             # The detector misses tiny one-character labels in a large capture.
             # Isolate the changed popup before enlarging it; enlarging the whole

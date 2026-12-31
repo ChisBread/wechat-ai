@@ -45,6 +45,7 @@ start_wechat_if_needed() {
             QT_AUTO_SCREEN_SCALE_FACTOR="${QT_AUTO_SCREEN_SCALE_FACTOR:-0}" \
             QT_SCALE_FACTOR="${QT_SCALE_FACTOR:-1}" \
             QT_FONT_DPI="${QT_FONT_DPI:-96}" \
+            QT_LINUX_ACCESSIBILITY_ALWAYS_ON="${QT_LINUX_ACCESSIBILITY_ALWAYS_ON:-1}" \
             bash -lc 'nohup /usr/bin/wechat > /config/logs/wechat.log 2>&1 &'
     fi
 }

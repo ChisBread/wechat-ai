@@ -48,6 +48,9 @@ logging:
 
 # RPA settings
 rpa:
+  # Read menu entries and mention candidates from WeChat's own controls (AT-SPI).
+  # OCR is still used whenever they have no answer.
+  accessibility: true
   action_delay: 0.3
   scroll_delay: 1
   max_retries: 3

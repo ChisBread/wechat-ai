@@ -11,6 +11,7 @@ from typing import Any, Optional
 import wechat_ai_bot.utils.mouse as pyautogui
 from wechat_ai_bot.rpa.linux_window_manager import WindowTypeEnum
 from wechat_ai_bot.rpa.image_processor import ImageProcessor
+from wechat_ai_bot.rpa.accessibility import AccessibilityReader
 from wechat_ai_bot.rpa.ocr_processor import OCRProcessor
 from wechat_ai_bot.utils.helpers import get_center_point, set_clipboard_text
 from wechat_ai_bot.utils.mouse import human_like_mouse_move
@@ -83,6 +84,7 @@ class XFCEWindowManager:
 
         self.image_processor = image_processor
         self.ocr_processor = ocr_processor
+        self.accessibility = AccessibilityReader(bool(self.rpa_config.get("accessibility", True)))
         self.last_switch_session = None
         self.last_switch_session_time = None
         self.current_session_name = ""
@@ -994,6 +996,18 @@ class XFCEWindowManager:
         self._invalidate_layout()
         return False
 
+    def _whole_window(self) -> list:
+        return [0, 0, int(self.size_config.width), int(self.size_config.height)]
+
+    @staticmethod
+    def _message_list(rows) -> Optional[list]:
+        """Box of the message area of the open chat."""
+        for row in rows or []:
+            x1, y1, x2, y2 = row["pixel_bbox"]
+            if row["label"] == "消息" and x1 >= 200 and 52 <= y1 <= 82 and x2 - x1 >= 300 and y2 - y1 >= 300:
+                return row["pixel_bbox"]
+        return None
+
     def _init_window_part_size(self) -> bool:
         # Never leave a previous layout usable after a failed reinitialization.
         self._invalidate_layout()
@@ -1009,8 +1023,12 @@ class XFCEWindowManager:
             sidebar = 60
         if session_right <= sidebar + 180:
             session_right = min(w - 300, sidebar + 265)
+        # The screenshot can mistake something inside the chat for its left edge.
+        messages = self._message_list(self.accessibility.labels(self._whole_window()))
+        if messages:
+            session_right = messages[0]
 
-        title_bottom = self._find_full_width_horizontal_boundary(
+        title_bottom = messages[1] if messages else self._find_full_width_horizontal_boundary(
             screenshot,
             52,
             82,
@@ -1032,7 +1050,7 @@ class XFCEWindowManager:
             self.logger.warning("WeChat title boundary is not ready")
             return False
 
-        input_top = self._find_full_width_horizontal_boundary(
+        input_top = messages[3] if messages else self._find_full_width_horizontal_boundary(
             screenshot,
             max(title_bottom + 200, h - 360),
             h - 80,
